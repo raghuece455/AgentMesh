@@ -45,6 +45,7 @@ name: production-safety
 mode: enforce
 limits:
   max_repeated_calls: 3        # the same tool with the same arguments: a loop
+  max_stuck_calls: 4           # rephrased, failing the same way, or coming back empty
   max_cost_usd: 5
 rules:
   - name: no-production-deletes
@@ -154,6 +155,7 @@ Limits count what one trace has done. When a call would break a limit, it is den
 | Limit | Stops |
 |---|---|
 | `max_repeated_calls` | the same tool called with the same arguments more than N times (a loop) |
+| `max_stuck_calls` | the next call to a tool once N calls to it in a row made no progress: the same request, the same failure, or nothing back. Catches loops that are not identical — see [loops.md](loops.md). Python SDK and runtime only |
 | `max_tool_calls` | more than N tool calls |
 | `max_calls_per_tool` | more than N calls to any one tool |
 | `max_llm_calls` | more than N LLM calls |

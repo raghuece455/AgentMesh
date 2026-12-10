@@ -22,6 +22,15 @@ def runtime_guardrails(context: Any) -> Guardrails | None:
     return guardrails if guardrails.active else None
 
 
+def record_runtime_outcome(
+    context: Any, name: str, arguments: Any, output: Any, failed: bool, error: str | None = None
+) -> None:
+    """A runtime tool call finished: feed ``max_stuck_calls``, as SDK spans do when they end."""
+    guardrails = runtime_guardrails(context)
+    if guardrails is not None:
+        guardrails.record_outcome(context.trace_id, name, arguments, output, failed, error)
+
+
 def _recorder(context: Any, actor: str, parent_span_id: str | None) -> Any:
     def record(decision: Decision) -> None:
         recorder = getattr(context, "recorder", None)

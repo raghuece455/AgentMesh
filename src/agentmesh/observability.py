@@ -1013,19 +1013,21 @@ def span_tree(conn: sqlite3.Connection, trace_id: str) -> list[JsonObject]:
     return [_row_dict(row) for row in rows]
 
 
-def loop_tool_calls(conn: sqlite3.Connection, trace_id: str, limit: int) -> list[JsonObject]:
+def loop_tool_calls(conn: sqlite3.Connection, trace_id: str, limit: int, since: str | None = None) -> list[JsonObject]:
     """One trace's tool calls with only what loop detection reads, oldest first.
 
     Skips the four JSON columns ``list_tool_calls`` also parses, which is most of the cost of loading
     a long trace. When there are more than ``limit``, keeps the most recent: an agent stuck in a loop
-    usually stays in it until it is stopped, so the end of the trace is where a live loop is.
+    usually stays in it until it is stopped, so the end of the trace is where a live loop is. With
+    ``since``, only calls that started then or later: what is happening now, for an alert.
     """
+    window = "and started_at >= ?" if since else ""
     rows = conn.execute(
-        """
+        f"""
         select tool_name, input_json, output_json, status, error_type, error_message, span_id, started_at
-        from tool_calls where trace_id = ? order by started_at desc limit ?
+        from tool_calls where trace_id = ? {window} order by started_at desc limit ?
         """,
-        (trace_id, max(int(limit), 1)),
+        (trace_id, *([since] if since else []), max(int(limit), 1)),
     ).fetchall()
     return [
         {

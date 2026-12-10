@@ -58,7 +58,7 @@ def trace_insights(store: Any, trace_id: str) -> JsonObject:
     root_cause = _root_cause(spans, children, by_id)
     if root_cause is not None:
         findings.append(root_cause)
-    findings.extend(_tool_loops(tool_calls))
+    findings.extend(tool_loops(tool_calls))
     findings.extend(_repeated_prompts(model_calls))
     findings.extend(_context_growth(model_calls))
     findings.extend(_cache_usage(model_calls))
@@ -200,8 +200,9 @@ def _root_cause(
     }
 
 
-def _tool_loops(tool_calls: list[JsonObject]) -> list[JsonObject]:
-    """Loops in the tool calls, which must be in the order they happened."""
+def tool_loops(tool_calls: list[JsonObject]) -> list[JsonObject]:
+    """Loops in one trace's tool calls, which must be in the order they happened. Also used by the
+    ``loop_detected`` alert, so a loop is described the same way on a trace and in a notification."""
     calls = [
         Call(
             tool=str(call.get("tool_name")),

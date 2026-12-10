@@ -84,8 +84,8 @@ class Loop:
 
 
 @dataclass(frozen=True)
-class _Facts:
-    """What a call asked for and what it got, normalised once."""
+class Facts:
+    """What a call asked for and what it got, normalised once. Build one with :func:`facts_of`."""
 
     args_key: str | None
     tokens: frozenset[str] | None
@@ -93,6 +93,17 @@ class _Facts:
     empty: bool
     failed: bool
     error_key: str | None
+
+
+def facts_of(call: Call) -> Facts:
+    """What a call asked for and what it got, for comparing it with the next call to the same tool."""
+    return _facts(call)
+
+
+def no_progress(previous: Facts, current: Facts) -> bool:
+    """True when ``current`` made no progress over the previous call to the same tool. The judgement
+    every loop here is built from, and what the ``max_stuck_calls`` guardrail counts live."""
+    return _stuck(previous, current)
 
 
 def find_loops(calls: Sequence[Call]) -> list[Loop]:
@@ -106,7 +117,7 @@ def find_loops(calls: Sequence[Call]) -> list[Loop]:
 # -- whether one call made progress over the previous one ---------------------------------------
 
 
-def _stuck(prev: _Facts, cur: _Facts) -> bool:
+def _stuck(prev: Facts, cur: Facts) -> bool:
     if prev.args_key is not None and prev.args_key == cur.args_key:
         return True  # asked for exactly the same thing
     if prev.failed and cur.failed and prev.error_key == cur.error_key:
@@ -119,7 +130,7 @@ def _stuck(prev: _Facts, cur: _Facts) -> bool:
     return _near_duplicate(prev, cur) and (same_result or cur.empty)
 
 
-def _near_duplicate(a: _Facts, b: _Facts) -> bool:
+def _near_duplicate(a: Facts, b: Facts) -> bool:
     if a.tokens is None or b.tokens is None:
         return False
     union = a.tokens | b.tokens
@@ -133,7 +144,7 @@ def _near_duplicate(a: _Facts, b: _Facts) -> bool:
     return len(a.tokens & b.tokens) / len(union) >= NEAR_DUPLICATE
 
 
-def _facts(call: Call) -> _Facts:
+def _facts(call: Call) -> Facts:
     known_args = call.arguments is not None
     args_key = _canonical(call.arguments) if known_args else None
     tokens = frozenset(_WORD.findall(" ".join(_scalars(call.arguments)).lower())) if known_args else None
@@ -141,10 +152,10 @@ def _facts(call: Call) -> _Facts:
         text = call.error or (call.output if isinstance(call.output, str) else _canonical(call.output)) or ""
         # Mask numbers so "timeout after 3012ms" and "timeout after 2987ms" are the same failure.
         error_key = _NUMBER.sub("#", _SPACE.sub(" ", str(text)).strip().lower())
-        return _Facts(args_key, tokens, f"error:{error_key}", False, True, error_key)
+        return Facts(args_key, tokens, f"error:{error_key}", False, True, error_key)
     if call.output is None:
-        return _Facts(args_key, tokens, None, False, False, None)
-    return _Facts(args_key, tokens, "ok:" + _SPACE.sub(" ", _canonical(call.output)), _is_empty(call.output), False, None)
+        return Facts(args_key, tokens, None, False, False, None)
+    return Facts(args_key, tokens, "ok:" + _SPACE.sub(" ", _canonical(call.output)), _is_empty(call.output), False, None)
 
 
 def _canonical(value: Any) -> str:
@@ -185,7 +196,7 @@ def _is_empty(value: Any) -> bool:
 # -- runs: one tool, back to back ------------------------------------------------------------------
 
 
-def _runs(calls: Sequence[Call], facts: Sequence[_Facts]) -> list[Loop]:
+def _runs(calls: Sequence[Call], facts: Sequence[Facts]) -> list[Loop]:
     loops: list[Loop] = []
     start = 0
     for index in range(1, len(calls) + 1):
@@ -203,7 +214,7 @@ def _runs(calls: Sequence[Call], facts: Sequence[_Facts]) -> list[Loop]:
     return loops
 
 
-def _classify_run(calls: Sequence[Call], facts: Sequence[_Facts]) -> Loop | None:
+def _classify_run(calls: Sequence[Call], facts: Sequence[Facts]) -> Loop | None:
     count = len(calls)
     if count < REPEATED_THRESHOLD:
         return None
@@ -230,7 +241,7 @@ def _classify_run(calls: Sequence[Call], facts: Sequence[_Facts]) -> Loop | None
 # -- cycles: a short pattern of tools, repeating ---------------------------------------------------
 
 
-def _cycles(calls: Sequence[Call], facts: Sequence[_Facts]) -> list[Loop]:
+def _cycles(calls: Sequence[Call], facts: Sequence[Facts]) -> list[Loop]:
     names = [call.tool for call in calls]
     candidates: list[tuple[int, int, int]] = []  # (start, length, period)
     for period in range(2, MAX_CYCLE_PERIOD + 1):
@@ -264,7 +275,7 @@ def _cycles(calls: Sequence[Call], facts: Sequence[_Facts]) -> list[Loop]:
 
 
 def _stuck_stretch(
-    facts: Sequence[_Facts], names: Sequence[str], start: int, end: int, period: int
+    facts: Sequence[Facts], names: Sequence[str], start: int, end: int, period: int
 ) -> tuple[int, int, int] | None:
     """Within a stretch that repeats with ``period``, the longest part where some step of the
     pattern is stuck every time around. ``None`` if no such part repeats often enough."""
@@ -289,7 +300,7 @@ def _stuck_stretch(
     return best
 
 
-def _stuck_tool(segment: Sequence[Call], facts: Sequence[_Facts], period: int) -> str:
+def _stuck_tool(segment: Sequence[Call], facts: Sequence[Facts], period: int) -> str:
     for residue in range(period):
         positions = range(residue + period, len(segment), period)
         if positions and all(_stuck(facts[index - period], facts[index]) for index in positions):

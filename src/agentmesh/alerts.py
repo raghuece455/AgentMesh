@@ -7,7 +7,8 @@ Rule kinds (``threshold`` meaning in brackets):
 * ``cost``          - total spend in the window [USD]
 * ``trace_cost``    - any single trace in the window costing at least this much [USD]
 * ``latency_p95``   - p95 run duration in the window [ms]; needs ``min_runs`` runs (default 5)
-* ``loop_detected`` - a trace called the same tool with the same arguments at least N times [count]
+* ``loop_detected`` - a trace stuck in a tool loop: repeating a call, rephrasing a request that never
+  succeeds, failing the same way, or cycling between tools (:mod:`agentmesh.loops`) [calls in the loop]
 
 Swarm and egress anomalies, for runs that spread over many agents, processes, and traces:
 
@@ -62,7 +63,7 @@ ALERT_KINDS: dict[str, str] = {
     "cost": "Total spend in the window (USD)",
     "trace_cost": "Any single trace costing at least this much (USD)",
     "latency_p95": "p95 run duration in the window (ms)",
-    "loop_detected": "Same tool called with the same arguments at least N times in one trace",
+    "loop_detected": "A trace stuck in a tool loop spanning at least N calls: repeated, rephrased, failing the same way, or cycling",
     "new_destination": "A host or resource reached for the first time, after at least N accesses",
     "swarm_agents": "Agents started in one swarm",
     "swarm_spawn_rate": "Agents started per minute in one swarm",
@@ -87,6 +88,8 @@ MAX_SEEN_KEYS = 1000
 MAX_KEY_CHARS = 120  # a remembered offender key; targets can be long file paths
 MAX_ITEMS_PER_ALERT = 50  # offenders named in one notification; the rest are reported by the next check
 MAX_SWARMS = 200  # most recently active swarms considered in one check
+MAX_LOOP_TRACES = 200  # most recently busy traces checked for loops in one pass
+MAX_LOOP_CALLS_PER_TRACE = 2_000  # calls in the window read per trace; a live loop sits at the end
 
 
 def parse_minutes(value: Any, default: int) -> int:
@@ -470,25 +473,54 @@ def _measure(conn: Any, rule: JsonObject, now: datetime) -> tuple[float | None, 
         offenders = [{"trace_id": row["trace_id"], "workflow_name": row["workflow_name"], "cost": float(row["cost"])} for row in rows]
         return (max((item["cost"] for item in offenders), default=0.0)), {}, offenders
     if kind == "loop_detected":
-        scope = f"and tc.trace_id in (select wr.trace_id from workflow_runs wr where 1 = 1 {run_where})" if run_where else ""
-        rows = conn.execute(
-            f"""
-            select tc.trace_id, tc.tool_name, count(*) as repeats
-            from tool_calls tc
-            where tc.started_at >= ? and tc.input_json is not null {scope}
-            group by tc.trace_id, tc.tool_name, tc.input_json
-            having count(*) >= ?
-            order by repeats desc
-            limit 50
-            """,
-            (since, *run_params, int(float(rule["threshold"]))),
-        ).fetchall()
-        offenders: list[JsonObject] = []
-        for row in rows:
-            if all(item["trace_id"] != row["trace_id"] for item in offenders):
-                offenders.append({"trace_id": row["trace_id"], "tool_name": row["tool_name"], "repeats": int(row["repeats"])})
-        return float(max((item["repeats"] for item in offenders), default=0)), {}, offenders
+        return _live_loops(conn, rule, since, run_where, run_params)
     raise ValueError(f"unknown alert kind: {kind}")
+
+
+def _live_loops(
+    conn: Any, rule: JsonObject, since: str, run_where: str, run_params: list[Any]
+) -> tuple[float | None, JsonObject, list[JsonObject]]:
+    """Traces whose tool calls in the window are stuck in a loop: repeating a call, rephrasing a
+    request that never succeeds, failing the same way, or cycling between tools.
+
+    Judged with the same detector as trace insights (:mod:`agentmesh.loops`), on calls inside the
+    window only, so a loop that ended long ago in a trace that is busy now is not reported again.
+    ``threshold`` is the fewest calls a loop must span.
+    """
+    from agentmesh.analysis import tool_loops
+    from agentmesh.observability import loop_tool_calls
+
+    minimum = int(float(rule["threshold"]))
+    scope = f"and tc.trace_id in (select wr.trace_id from workflow_runs wr where 1 = 1 {run_where})" if run_where else ""
+    # Only traces with enough calls in the window to hold a loop, busiest-recent first.
+    candidates = conn.execute(
+        f"""
+        select tc.trace_id, max(tc.started_at) as last_call
+        from tool_calls tc
+        where tc.started_at >= ? {scope}
+        group by tc.trace_id
+        having count(*) >= ?
+        order by last_call desc
+        limit ?
+        """,
+        (since, *run_params, minimum, MAX_LOOP_TRACES),
+    ).fetchall()
+    offenders: list[JsonObject] = []
+    for row in candidates:
+        loops = [item for item in tool_loops(loop_tool_calls(conn, row["trace_id"], MAX_LOOP_CALLS_PER_TRACE, since)) if item["count"] >= minimum]
+        if not loops:
+            continue
+        worst = max(loops, key=lambda item: item["count"])
+        offenders.append({
+            "trace_id": row["trace_id"],
+            "tool_name": worst["tool_name"],
+            "repeats": worst["count"],
+            "pattern": worst["pattern"],
+            "span_id": worst["span_id"],
+            "loop": worst["message"],
+        })
+    offenders.sort(key=lambda item: -item["repeats"])
+    return float(max((item["repeats"] for item in offenders), default=0)), {}, offenders[:MAX_ITEMS_PER_ALERT]
 
 
 def _offender_key(item: JsonObject) -> str:
@@ -726,7 +758,7 @@ def _message(rule: JsonObject, value: float | None, details: JsonObject, resolve
     else:
         traces = details.get("traces") or []
         worst = traces[0] if traces else {}
-        text = f"Tool loop in {len(traces)} trace(s): {worst.get('tool_name', 'a tool')} called {int(value or 0)}x with the same arguments"
+        text = f"Agent loop in {len(traces)} trace(s). " + str(worst.get("loop") or f"{worst.get('tool_name', 'a tool')} called {int(value or 0)}x")
     return ("Resolved: " if resolved else "") + text + suffix
 
 
@@ -776,7 +808,7 @@ def _validated(payload: JsonObject, partial: bool) -> JsonObject:
     if threshold < 0 or (kind == "failure_rate" and threshold > 1):
         raise ValueError("failure_rate thresholds are a fraction between 0 and 1" if kind == "failure_rate" else "threshold must be >= 0")
     if kind == "loop_detected" and threshold < 2:
-        raise ValueError("loop_detected thresholds count repeated calls and must be at least 2")
+        raise ValueError("loop_detected thresholds count the calls in a loop and must be at least 2")
     if kind == "swarm_loop" and threshold < 2:
         raise ValueError("swarm_loop thresholds count messages between two agents and must be at least 2")
     filters = payload.get("filters") if isinstance(payload.get("filters"), dict) else {}

@@ -15,7 +15,7 @@ Get a Slack, Discord, or webhook notification when agents start failing, spend j
 | `cost` | Total spend in the window reaches the threshold | USD |
 | `trace_cost` | Any single trace in the window costs at least the threshold | USD |
 | `latency_p95` | p95 run duration in the window reaches the threshold (needs `min_runs`) | milliseconds |
-| `loop_detected` | A trace called the same tool with the same arguments at least N times (N ≥ 2) | calls |
+| `loop_detected` | A trace is stuck in a tool loop spanning at least N calls (N ≥ 2): repeating a call, rephrasing a request that never succeeds, failing the same way, or cycling between tools. Only calls inside the window count, so a loop that ended earlier is not reported again. See [loops.md](loops.md) | calls |
 
 Runs are traces from every source: the OTLP endpoint, the Python and TypeScript SDKs, and the AgentMesh runtime.
 
@@ -122,7 +122,7 @@ The format is detected from the URL (`hooks.slack.com` → Slack, `discord.com` 
   "rule": {"rule_id": "alert_...", "name": "tool loops", "kind": "loop_detected", "threshold": 4, "window_minutes": 15, "filters": {}},
   "value": 6,
   "threshold": 4,
-  "message": "Tool loop in 1 trace(s): issue_refund called 6x with the same arguments",
+  "message": "Agent loop in 1 trace(s). Tool 'issue_refund' was called 6 times in a row with identical arguments; the agent may be looping.",
   "details": {"traces": [{"trace_id": "0af7651916cd43dd8448eb211c80319c", "tool_name": "issue_refund", "repeats": 6}]},
   "created_at": "2026-09-14T08:42:05+00:00",
   "links": ["https://agentmesh.example.com/?trace=0af7651916cd43dd8448eb211c80319c"]

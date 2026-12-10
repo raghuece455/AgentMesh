@@ -26,7 +26,7 @@ Agent runs are hard to debug once prompts, tools, retrieval, retries, sub-agents
 - **Python SDK** — `@agentmesh.observe`, `agentmesh.trace(session_id=..., user_id=...)`, `agentmesh.score(...)`; sync, async, and generators. [SDK →](docs/sdk.md)
 - **TypeScript SDK** — `npm install agentmesh-sdk`: `observe()`, `trace()`, `score()`, `instrumentOpenAI()`, `instrumentAnthropic()`, and `runExperiment()` for Node.js agents. [TypeScript →](docs/typescript-sdk.md)
 - **Auto-instrumentation** — `instrument_openai()` and `instrument_anthropic()`: Chat Completions, Responses, Embeddings, Messages, streaming, tool calls, cache and reasoning tokens.
-- **Automatic insights** — first failure with its causal path, tool-call loops, repeated identical prompts, runaway context growth, prompt-cache hit rate, self-time and cost hotspots.
+- **Automatic insights** — first failure with its causal path, tool-call loops including the ones that never repeat exactly (rephrased searches, error storms, read/edit cycles), repeated identical prompts, runaway context growth, prompt-cache hit rate, self-time and cost hotspots.
 - **Agent swarms** — many agents across traces and processes as one run: who started whom, who messaged whom, per-agent calls and cost, activity over time, failed agents and runaway fan-out, swarm-wide limits (agents, fan-out rate, spend) enforced across processes, and one button to stop the whole swarm. Works over plain OpenTelemetry. [Swarms →](docs/swarms.md)
 - **Sessions and users** — multi-turn conversations grouped by `gen_ai.conversation.id`, with every turn's input, output, and feedback.
 - **Scores and feedback** — thumbs up/down in the dashboard, `POST /api/scores`, SDK scores, and OTel `gen_ai.evaluation.result` events, collected on the **Evaluations** page. [Evaluations →](docs/evaluations.md)
@@ -216,6 +216,7 @@ name: production-safety
 mode: enforce                  # or monitor: record what would be blocked, block nothing
 limits:
   max_repeated_calls: 3        # the same tool with the same arguments: a loop
+  max_stuck_calls: 4           # a tool making no progress: rephrased, same failure, nothing back
   max_cost_usd: 5              # per trace
   max_child_agents: 10         # swarm fan-out
 rules:
@@ -626,6 +627,7 @@ Good first issues are labeled [`good first issue`](https://github.com/raghuece45
 | [docs/datasets-and-experiments.md](docs/datasets-and-experiments.md) | Datasets, experiments, evaluators, LLM-as-judge, CI gating |
 | [docs/swarms.md](docs/swarms.md) | Agent swarms across traces and processes: SDK, OpenTelemetry attributes, swarm graph, stopping a swarm |
 | [docs/access.md](docs/access.md) | Egress and data access: what agents reached, and allowlists that block a call before it is made |
+| [docs/loops.md](docs/loops.md) | How agent loops are found — in insights, alerts, and guardrails |
 | [docs/guardrails.md](docs/guardrails.md) | Policies, limits, approvals, simulation, and the kill switch |
 | [docs/approvals.md](docs/approvals.md) | Human review for risky tool calls, in the SDK, runtime, and dashboard |
 | [docs/governance.md](docs/governance.md) | How the control features fit together: audit, limits, and what agents may do |

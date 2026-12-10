@@ -86,7 +86,10 @@ def test_alert_rules_fire_once_resolve_and_sign_webhooks(db_url, webhook):
     assert by_rule["checkout failures"]["value"] == pytest.approx(0.5)
     assert "Failure rate 50% (3 of 6 runs)" in by_rule["checkout failures"]["message"]
     assert by_rule["pricey trace"]["details"]["traces"][0]["trace_id"] == expensive_trace
-    assert by_rule["tool loops"]["details"]["traces"] == [{"trace_id": loop_trace, "tool_name": "search_docs", "repeats": 4}]
+    [loop] = by_rule["tool loops"]["details"]["traces"]
+    assert (loop["trace_id"], loop["tool_name"], loop["repeats"], loop["pattern"]) == (loop_trace, "search_docs", 4, "repeated")
+    assert loop["span_id"], "a loop notification points at where the loop began"
+    assert "4 times in a row with identical arguments" in by_rule["tool loops"]["message"]
 
     posts = {post["path"]: post for post in received}
     generic = posts["/generic"]
