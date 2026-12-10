@@ -895,6 +895,24 @@ class SQLiteStore:
         with self._lock:
             return list_tool_calls(self._conn, trace_id, limit)
 
+    def trace_call_stats(self, trace_id: str) -> JsonObject:
+        from agentmesh.observability import trace_call_stats
+
+        with self._lock:
+            return trace_call_stats(self._conn, trace_id)
+
+    def span_tree(self, trace_id: str) -> list[JsonObject]:
+        from agentmesh.observability import span_tree
+
+        with self._lock:
+            return span_tree(self._conn, trace_id)
+
+    def loop_tool_calls(self, trace_id: str, limit: int) -> list[JsonObject]:
+        from agentmesh.observability import loop_tool_calls
+
+        with self._lock:
+            return loop_tool_calls(self._conn, trace_id, limit)
+
     def get_tool_call(self, tool_call_id: str) -> JsonObject | None:
         from agentmesh.observability import get_tool_call
 

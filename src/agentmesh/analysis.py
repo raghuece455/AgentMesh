@@ -1,7 +1,8 @@
 """Automatic trace insights: the questions you ask first when an agent misbehaves.
 
 * Where did it fail first (the deepest failing span, not the wrapper that re-raised)?
-* Is the agent stuck in a loop calling the same tool with the same arguments?
+* Is the agent stuck in a loop: repeating a call, rephrasing a request that never succeeds, failing
+  the same way over and over, or cycling between tools? (see :mod:`agentmesh.loops`)
 * Is it re-sending identical prompts?
 * Is the context window growing unchecked from call to call?
 * Is prompt caching working?
@@ -13,12 +14,18 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from typing import Any
 
+from agentmesh.loops import Call, find_loops
 from agentmesh.types import JsonObject, dumps_json, stable_hash
 
 LOOP_THRESHOLD = 3
 CONTEXT_GROWTH_FACTOR = 3.0
 CONTEXT_GROWTH_MIN_TOKENS = 20_000
 CACHE_HINT_MIN_PROMPT_TOKENS = 50_000
+# Calls loaded to analyse. Totals never depend on these: they are counted in the database. Loop
+# detection reads a light projection of each call, so it can afford far more than the model-call
+# analyses, which read whole prompts.
+MAX_LOOP_CALLS = 50_000
+MAX_MODEL_CALLS = 5_000
 
 
 def trace_insights(store: Any, trace_id: str) -> JsonObject:
@@ -26,10 +33,19 @@ def trace_insights(store: Any, trace_id: str) -> JsonObject:
     trace = getter(trace_id)
     if trace is None:
         return {"trace_id": trace_id, "found": False, "findings": []}
-    spans: list[JsonObject] = store.list_spans(trace_id) if hasattr(store, "list_spans") else []
-    model_calls: list[JsonObject] = store.list_model_calls(trace_id, 5000) if hasattr(store, "list_model_calls") else []
-    tool_calls: list[JsonObject] = store.list_tool_calls(trace_id, 5000) if hasattr(store, "list_tool_calls") else []
+    if hasattr(store, "span_tree"):
+        spans: list[JsonObject] = store.span_tree(trace_id)  # shape only: the payloads are never read here
+    else:
+        spans = store.list_spans(trace_id) if hasattr(store, "list_spans") else []
+    model_calls: list[JsonObject] = store.list_model_calls(trace_id, MAX_MODEL_CALLS) if hasattr(store, "list_model_calls") else []
+    if hasattr(store, "loop_tool_calls"):
+        tool_calls: list[JsonObject] = store.loop_tool_calls(trace_id, MAX_LOOP_CALLS)
+    else:
+        tool_calls = store.list_tool_calls(trace_id, MAX_LOOP_CALLS) if hasattr(store, "list_tool_calls") else []
+    # In the order they happened: loop detection reads the sequence, and the store returns newest first.
     model_calls = sorted(model_calls, key=lambda call: str(call.get("started_at") or ""))
+    tool_calls = sorted(tool_calls, key=lambda call: str(call.get("started_at") or ""))
+    exact = store.trace_call_stats(trace_id) if hasattr(store, "trace_call_stats") else None
 
     by_id = {str(span["span_id"]): span for span in spans}
     children: dict[str, list[JsonObject]] = defaultdict(list)
@@ -55,7 +71,8 @@ def trace_insights(store: Any, trace_id: str) -> JsonObject:
         key=lambda call: _num(call.get("estimated_cost")),
         reverse=True,
     )[:5]
-    total_cost = sum(_num(call.get("estimated_cost")) for call in model_calls)
+    loaded_cost = sum(_num(call.get("estimated_cost")) for call in model_calls)
+    total_cost = exact["estimated_cost"] if exact is not None else loaded_cost
     if costliest and total_cost > 0 and len(model_calls) >= 3:
         share = _num(costliest[0].get("estimated_cost")) / total_cost
         if share >= 0.5:
@@ -68,19 +85,34 @@ def trace_insights(store: Any, trace_id: str) -> JsonObject:
                 }
             )
 
-    stats = {
-        "span_count": len(spans),
+    totals = exact or {
         "llm_calls": len(model_calls),
         "tool_calls": len(tool_calls),
-        "failed_spans": sum(1 for span in spans if span.get("status") == "failed"),
         "input_tokens": sum(int(_num(call.get("prompt_tokens"))) for call in model_calls),
         "output_tokens": sum(int(_num(call.get("completion_tokens"))) for call in model_calls),
         "cache_read_tokens": sum(int(_num(call.get("cached_tokens"))) for call in model_calls),
         "total_tokens": sum(int(_num(call.get("total_tokens"))) for call in model_calls),
-        "estimated_cost": round(total_cost, 8),
+        "estimated_cost": loaded_cost,
+    }
+    stats = {
+        "span_count": len(spans),
+        "llm_calls": totals["llm_calls"],
+        "tool_calls": totals["tool_calls"],
+        "failed_spans": sum(1 for span in spans if span.get("status") == "failed"),
+        "input_tokens": totals["input_tokens"],
+        "output_tokens": totals["output_tokens"],
+        "cache_read_tokens": totals["cache_read_tokens"],
+        "total_tokens": totals["total_tokens"],
+        "estimated_cost": round(totals["estimated_cost"], 8),
         "duration_ms": trace_duration,
         "models": sorted({str(call.get("model")) for call in model_calls if call.get("model")}),
+        # How much of the trace the findings are based on, so a cap is never silent.
+        "analyzed_tool_calls": len(tool_calls),
+        "analyzed_llm_calls": len(model_calls),
     }
+    truncated = _truncation(stats)
+    if truncated is not None:
+        findings.append(truncated)
     severity_rank = {"high": 0, "warning": 1, "info": 2}
     findings.sort(key=lambda item: severity_rank.get(str(item.get("severity")), 3))
     return {
@@ -104,6 +136,24 @@ def trace_insights(store: Any, trace_id: str) -> JsonObject:
             }
             for call in costliest
         ],
+    }
+
+
+def _truncation(stats: JsonObject) -> JsonObject | None:
+    """Say so when the findings cover only part of a long trace."""
+    parts = []
+    for analyzed, total, noun in (
+        (stats["analyzed_tool_calls"], stats["tool_calls"], "tool calls"),
+        (stats["analyzed_llm_calls"], stats["llm_calls"], "model calls"),
+    ):
+        if total > analyzed:
+            parts.append(f"the most recent {analyzed:,} of {total:,} {noun}")
+    if not parts:
+        return None
+    return {
+        "kind": "analysis_truncated",
+        "severity": "info",
+        "message": f"This trace is long, so these findings are based on {' and '.join(parts)}. Totals above count every call.",
     }
 
 
@@ -151,24 +201,34 @@ def _root_cause(
 
 
 def _tool_loops(tool_calls: list[JsonObject]) -> list[JsonObject]:
-    findings: list[JsonObject] = []
-    # Calls with unknown arguments (content capture disabled) cannot be judged identical.
-    identical = Counter(
-        (str(call.get("tool_name")), dumps_json(call.get("input"))) for call in tool_calls if call.get("input") is not None
-    )
-    for (tool_name, _arguments), count in identical.most_common():
-        if count < LOOP_THRESHOLD:
-            break
-        findings.append(
-            {
-                "kind": "tool_loop",
-                "severity": "warning",
-                "message": f"Tool '{tool_name}' was called {count} times with identical arguments; the agent may be looping.",
-                "tool_name": tool_name,
-                "count": count,
-            }
+    """Loops in the tool calls, which must be in the order they happened."""
+    calls = [
+        Call(
+            tool=str(call.get("tool_name")),
+            arguments=call.get("input"),
+            output=call.get("output"),
+            failed=call.get("status") == "failed",
+            error=call.get("error_message") or call.get("error_type"),
+            span_id=call.get("span_id"),
+            started_at=call.get("started_at"),
         )
-    return findings
+        for call in tool_calls
+    ]
+    return [
+        {
+            "kind": "tool_loop",
+            "severity": "warning",
+            "pattern": loop.pattern,
+            "message": loop.message,
+            "tool_name": loop.tool,
+            "count": loop.count,
+            # The first call is where the loop began; that is where a person wants to land.
+            "span_id": loop.span_ids[0] if loop.span_ids else None,
+            "span_ids": loop.span_ids,
+            "started_at": loop.started_at,
+        }
+        for loop in find_loops(calls)
+    ]
 
 
 def _repeated_prompts(model_calls: list[JsonObject]) -> list[JsonObject]:

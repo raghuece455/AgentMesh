@@ -963,6 +963,85 @@ def list_tool_calls(conn: sqlite3.Connection, trace_id: str | None = None, limit
     return [_tool_call_to_json(row) for row in rows]
 
 
+def trace_call_stats(conn: sqlite3.Connection, trace_id: str) -> JsonObject:
+    """Exact call counts, tokens, and spend for one trace, however long it is.
+
+    Insights load calls to analyse them, and a long-running agent can make tens of thousands, so the
+    load is capped; these totals are counted in the database instead, so a cap never makes them wrong.
+    """
+    tools = conn.execute("select count(*) as calls from tool_calls where trace_id = ?", (trace_id,)).fetchone()
+    models = conn.execute(
+        """
+        select count(*) as calls,
+          coalesce(sum(prompt_tokens), 0) as input_tokens,
+          coalesce(sum(completion_tokens), 0) as output_tokens,
+          coalesce(sum(cached_tokens), 0) as cache_read_tokens,
+          coalesce(sum(total_tokens), 0) as total_tokens,
+          coalesce(sum(estimated_cost), 0) as estimated_cost
+        from model_calls where trace_id = ?
+        """,
+        (trace_id,),
+    ).fetchone()
+    return {
+        "tool_calls": int(tools["calls"] or 0),
+        "llm_calls": int(models["calls"] or 0),
+        "input_tokens": int(models["input_tokens"] or 0),
+        "output_tokens": int(models["output_tokens"] or 0),
+        "cache_read_tokens": int(models["cache_read_tokens"] or 0),
+        "total_tokens": int(models["total_tokens"] or 0),
+        "estimated_cost": float(models["estimated_cost"] or 0.0),
+    }
+
+
+SPAN_TREE_COLUMNS = (
+    "span_id, parent_span_id, name, event_type, status, started_at, duration_ms, "
+    "error_type, error_message, tool_name, task_name, model"
+)
+
+
+def span_tree(conn: sqlite3.Connection, trace_id: str) -> list[JsonObject]:
+    """One trace's spans with only their shape: ids, names, status, timing, and errors.
+
+    What insights need to find the first failure and where the time went. ``list_spans`` also
+    parses each span's input, output, and metadata, which on a long trace is most of the cost and
+    none of it is read here.
+    """
+    rows = conn.execute(
+        f"select {SPAN_TREE_COLUMNS} from spans where trace_id = ? order by started_at",
+        (trace_id,),
+    ).fetchall()
+    return [_row_dict(row) for row in rows]
+
+
+def loop_tool_calls(conn: sqlite3.Connection, trace_id: str, limit: int) -> list[JsonObject]:
+    """One trace's tool calls with only what loop detection reads, oldest first.
+
+    Skips the four JSON columns ``list_tool_calls`` also parses, which is most of the cost of loading
+    a long trace. When there are more than ``limit``, keeps the most recent: an agent stuck in a loop
+    usually stays in it until it is stopped, so the end of the trace is where a live loop is.
+    """
+    rows = conn.execute(
+        """
+        select tool_name, input_json, output_json, status, error_type, error_message, span_id, started_at
+        from tool_calls where trace_id = ? order by started_at desc limit ?
+        """,
+        (trace_id, max(int(limit), 1)),
+    ).fetchall()
+    return [
+        {
+            "tool_name": row["tool_name"],
+            "input": loads_json(row["input_json"]),
+            "output": loads_json(row["output_json"]),
+            "status": row["status"],
+            "error_type": row["error_type"],
+            "error_message": row["error_message"],
+            "span_id": row["span_id"],
+            "started_at": row["started_at"],
+        }
+        for row in reversed(rows)
+    ]
+
+
 def get_tool_call(conn: sqlite3.Connection, tool_call_id: str) -> JsonObject | None:
     row = conn.execute("select * from tool_calls where tool_call_id = ?", (tool_call_id,)).fetchone()
     return _tool_call_to_json(row) if row else None
