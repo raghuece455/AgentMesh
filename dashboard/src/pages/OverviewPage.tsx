@@ -139,7 +139,7 @@ export function OverviewPage({
                 </defs>
                 <CartesianGrid {...gridProps} />
                 <XAxis dataKey="label" {...axisProps} interval="preserveStartEnd" minTickGap={40} />
-                <YAxis {...axisProps} width={52} tickFormatter={value => formatMs(value)} />
+                <YAxis {...axisProps} width={latencyAxisWidth(series)} tickFormatter={value => formatMs(value)} />
                 <Tooltip content={<ChartTooltip formatter={value => formatMs(value)} />} />
                 <Area type="monotone" dataKey={point => point.runs ? point.p95 : null} name="p95" stroke="var(--chart-5)" strokeWidth={1.75} fill="url(#latency-fill)" dot={{ r: 2.5, fill: 'var(--chart-5)', strokeWidth: 0 }} connectNulls />
                 <Area type="monotone" dataKey={point => point.runs ? point.avg : null} name="avg" stroke="var(--chart-2)" strokeWidth={1.5} fill="transparent" dot={{ r: 2, fill: 'var(--chart-2)', strokeWidth: 0 }} connectNulls />
@@ -279,4 +279,15 @@ export function OverviewPage({
       </div>
     </>
   )
+}
+
+/**
+ * Width for the latency axis: wide enough for its longest tick label. A fixed width clipped labels
+ * like "13m 20s" to "m 20s" once traces ran for minutes. Ticks are rounded up from the largest value,
+ * so allow one more character than that value's label.
+ */
+function latencyAxisWidth(series: Array<{ p95?: number | null; avg?: number | null }>): number {
+  const largest = series.reduce((max, point) => Math.max(max, point.p95 ?? 0, point.avg ?? 0), 0)
+  const characters = formatMs(largest).length + 1
+  return Math.max(52, Math.ceil(characters * 6.5) + 14)
 }
