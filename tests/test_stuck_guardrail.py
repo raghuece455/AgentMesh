@@ -155,7 +155,14 @@ async def test_the_runtime_stops_a_stuck_tool_too(tmp_path, monkeypatch):
     agent = Agent("support", "Support", "Answer.", MockModelProvider(["done"]), ToolRegistry([search_kb]), {PermissionLevel.READ})
     flow = Workflow("stuck-runtime", store=store)
     flow.add_agent(agent)
-    flow.add_step("support", Task("answer", tool_calls=[ToolCallRequest("search_kb", {"query": q}) for q in queries]))
+    # One call per step, each waiting for the last, as an agent's turns do. Calls issued together in
+    # one step run concurrently and are all checked before any of them returns, so they are never a
+    # stuck run: the model chose them at once, without seeing a result.
+    previous: tuple[str, ...] = ()
+    for n, query in enumerate(queries):
+        step = f"search-{n}"
+        flow.add_step("support", Task("answer", tool_calls=[ToolCallRequest("search_kb", {"query": query})]), depends_on=previous, step_id=step)
+        previous = (step,)
 
     with pytest.raises(PolicyViolation, match="made no progress 3 calls in a row"):
         await flow.run()

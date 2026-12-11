@@ -68,7 +68,7 @@ limits:
 ```
 
 `max_stuck_calls: N` stops the next call to a tool once N calls to it in a row made no progress.
-Whether a call makes progress is only known when it returns, so it counts finished calls. Start in
+Whether a call makes progress is only known when it returns, so it counts finished calls. Calls a model issues together in one turn run in parallel and are all checked before any returns, so they never make a stuck run on their own; a loop shows up across turns, which is where agents get stuck. Start in
 `monitor` mode, or run `agentmesh policy simulate` against recorded traces — simulation counts stuck
 calls exactly as enforcement does.
 
