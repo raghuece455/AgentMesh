@@ -8,6 +8,7 @@ A policy is a YAML or JSON document::
       max_cost_usd: 5
       max_tool_calls: 100
       max_repeated_calls: 3  # the same tool with the same arguments; stops loops
+      max_stuck_calls: 4     # a tool making no progress: rephrased asks, the same failure, nothing back
       max_agent_depth: 4     # agents calling agents calling agents
       max_child_agents: 10   # agents one agent may start
     rules:                   # first matching rule wins
@@ -43,6 +44,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from agentmesh.loops import Call, Facts, facts_of, no_progress
 from agentmesh.types import JsonObject
 
 ACTIONS = ("allow", "warn", "require_approval", "deny")
@@ -55,6 +57,7 @@ LIMITS: dict[str, str] = {
     "max_tool_calls": "Tool calls in one trace",
     "max_calls_per_tool": "Calls to any single tool in one trace",
     "max_repeated_calls": "Calls to the same tool with the same arguments in one trace (loop breaker)",
+    "max_stuck_calls": "Calls in a row to one tool that made no progress: the same request, the same failure, or nothing back (breaks loops that are not identical)",
     "max_cost_usd": "Spend in one trace, in USD",
     "max_tokens": "Tokens used in one trace",
     "max_duration_seconds": "Time since the trace started, in seconds",
@@ -220,6 +223,8 @@ def _parse_limits(raw: Any, errors: list[str]) -> dict[str, float]:
             errors.append(f"limits.{key} must be a non-negative number")
         elif key == "max_repeated_calls" and value < 1:
             errors.append("limits.max_repeated_calls must be at least 1")
+        elif key == "max_stuck_calls" and value < 2:
+            errors.append("limits.max_stuck_calls must be at least 2: one call on its own is never stuck")
         else:
             limits[key] = float(value)
     return limits
@@ -400,6 +405,10 @@ class RunState:
         self.tokens = 0
         self.cost_usd = 0.0
         self._nodes: dict[str, _SpanNode] = {}
+        # The last finished tool call, and how many calls in a row to that tool made no progress.
+        self._last_tool: str | None = None
+        self._last_facts: Facts | None = None
+        self._stuck_calls = 0
         self._lock = threading.Lock()
 
     def register_span(self, span_id: str, parent_span_id: str | None, is_agent: bool) -> None:
@@ -437,6 +446,26 @@ class RunState:
                     self.child_agents[parent.agent_span_id] += 1
             if context.span_id:
                 self._register(context.span_id, context.parent_span_id, context.kind == "agent")
+
+    def record_outcome(self, call: Call) -> None:
+        """A tool call finished: count it toward a stuck run if it made no progress over the last call.
+
+        Judged by :func:`agentmesh.loops.no_progress`, the same test trace insights and the
+        ``loop_detected`` alert use, so the guardrail stops what they would report.
+        """
+        facts = facts_of(call)
+        with self._lock:
+            if self._last_tool == call.tool and self._last_facts is not None and no_progress(self._last_facts, facts):
+                self._stuck_calls += 1
+            else:
+                self._stuck_calls = 1
+            self._last_tool, self._last_facts = call.tool, facts
+
+    def stuck_calls(self, tool: str) -> int:
+        """Calls in a row to ``tool``, ending with the last finished one, that made no progress over
+        the call before. 1 is a single call; 0 means ``tool`` was not the last tool called."""
+        with self._lock:
+            return self._stuck_calls if self._last_tool == tool else 0
 
     def add_usage(self, tokens: int = 0, cost_usd: float = 0.0) -> None:
         with self._lock:
@@ -566,6 +595,17 @@ class PolicyEngine:
         for limit, would_be in counted:
             if limit in limits and would_be > limits[limit]:
                 breaches.append(breach(limit, would_be, messages[limit].format(max=int(limits[limit]), name=context.name, used=int(would_be))))
+        if context.kind == "tool" and "max_stuck_calls" in limits:
+            # Counted over calls that finished, since whether this one makes progress is not known
+            # until it does: once the run reaches the limit, the next call to the tool is stopped.
+            stuck = state.stuck_calls(context.name)
+            if stuck >= limits["max_stuck_calls"]:
+                breaches.append(breach(
+                    "max_stuck_calls",
+                    stuck,
+                    f"Tool '{context.name}' made no progress {stuck} calls in a row (the same request, the same "
+                    "failure, or nothing back); stopping a likely loop",
+                ))
         return breaches
 
 
@@ -757,6 +797,9 @@ def simulate(policies: Iterable[Policy], traces: Iterable[tuple[JsonObject, list
                 if first is None:
                     first = {"span_id": context.span_id, **verdict.to_json()}
             state.record(context)
+            if context.kind == "tool" and not (verdict is not None and verdict.blocks):
+                # A call the policy would have stopped never ran, so it has no outcome to count.
+                state.record_outcome(_span_outcome(context.name, span))
             usage_tokens = int(span.get("total_tokens") or 0)
             usage_cost = float(span.get("estimated_cost") or 0.0)
             if context.kind == "llm" and (usage_tokens or usage_cost):
@@ -785,6 +828,27 @@ def simulate(policies: Iterable[Policy], traces: Iterable[tuple[JsonObject, list
         "rules": rules,
         "traces": affected,
     }
+
+
+def _span_outcome(name: str, span: JsonObject) -> Call:
+    """A recorded tool span as the outcome the live SDK would have reported when it finished."""
+    return Call(
+        name,
+        _decoded(span.get("input")),
+        _decoded(span.get("output")),
+        span.get("status") == "failed",
+        span.get("error_message") or span.get("error_type"),
+    )
+
+
+def _decoded(value: Any) -> Any:
+    """Recorded inputs and outputs are often JSON text; the live SDK sees the value itself."""
+    if isinstance(value, str) and value[:1] in "[{\"":
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
 
 
 def _timestamp(value: Any) -> float:

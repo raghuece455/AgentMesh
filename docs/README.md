@@ -8,6 +8,7 @@
 | [datasets-and-experiments.md](datasets-and-experiments.md) | **Evaluate changes** — datasets from traces, experiments, evaluators, LLM-as-judge, comparisons, CI gating |
 | [swarms.md](swarms.md) | **Agent swarms**: many agents across traces and processes as one run, swarm graph, messages, stopping a swarm |
 | [access.md](access.md) | **Egress and data access**: hosts agents reached, data they read, and allowlists that block a call before it is made |
+| [loops.md](loops.md) | **Agent loops** — the loops agents actually get stuck in, found in insights, alerts, and guardrails |
 | [guardrails.md](guardrails.md) | **Guardrails**: policies that block, pause, or limit tool calls, LLM calls, and agents; simulation; kill switch |
 | [alerts.md](alerts.md) | **Alerts** — failure, cost, latency, loop, swarm, and new-destination rules with Slack, Discord, and signed webhooks |
 | [mcp.md](mcp.md) | **MCP server** — let Claude Code, Cursor, or any MCP client query and diagnose traces |

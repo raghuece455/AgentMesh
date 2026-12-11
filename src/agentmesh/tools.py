@@ -132,7 +132,7 @@ class ToolRegistry:
     async def execute(self, name: str, arguments: JsonObject, context: ToolContext) -> JsonValue:
         item = self.get(name)
         definition = item.definition
-        from agentmesh.runtime_guardrails import check_runtime_action
+        from agentmesh.runtime_guardrails import check_runtime_action, record_runtime_outcome
 
         await check_runtime_action(
             context, kind="tool", name=name, agent=context.agent_name, parent_span_id=context.parent_span_id, arguments=arguments
@@ -190,6 +190,7 @@ class ToolRegistry:
                 {"tool": name, "error": classified.to_json()},
                 parent_span_id=span_id,
             )
+            record_runtime_outcome(context, name, arguments, None, True, str(exc) or type(exc).__name__)
             raise classified
         recorder.event(
             context.trace_id,
@@ -198,5 +199,6 @@ class ToolRegistry:
             {"tool": name, "result": safe_json(result)},
             parent_span_id=span_id,
         )
+        record_runtime_outcome(context, name, arguments, result, False)
         context.store.audit(context.trace_id, context.agent_name, "tool.execute", name, {"arguments": arguments})
         return result

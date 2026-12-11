@@ -298,7 +298,7 @@ function condition(rule: AlertRule): string {
   if (rule.kind === 'swarm_loop')
     return `two agents exchanged >= ${threshold} messages · last ${window}`
   if (rule.kind === 'loop_detected')
-    return `same tool call repeated >= ${threshold}x · last ${window}`
+    return `agent stuck in a tool loop >= ${threshold} calls · last ${window}`
   return `${(KIND_LABELS[rule.kind] ?? rule.kind).toLowerCase()} >= ${threshold} · last ${window}`
 }
 
@@ -316,7 +316,7 @@ function formatValue(kind: string, value: number | null | undefined): string {
 
 function thresholdLabel(kind: string): string {
   return {
-    failure_rate: 'Rate (0-1)', cost: 'USD', trace_cost: 'USD', latency_p95: 'ms', loop_detected: 'Repeats',
+    failure_rate: 'Rate (0-1)', cost: 'USD', trace_cost: 'USD', latency_p95: 'ms', loop_detected: 'Calls in loop',
     new_destination: 'Accesses', swarm_agents: 'Agents', swarm_spawn_rate: 'Agents / min', swarm_cost: 'USD', swarm_errors: 'Failed traces', swarm_loop: 'Messages',
   }[kind] ?? 'Threshold'
 }

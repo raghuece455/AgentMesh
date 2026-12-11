@@ -257,6 +257,14 @@ class Guardrails:
     def add_usage(self, trace_id: str, tokens: int = 0, cost_usd: float = 0.0) -> None:
         self.state(trace_id).add_usage(tokens, cost_usd)
 
+    def record_outcome(
+        self, trace_id: str, tool: str, arguments: Any, output: Any, failed: bool, error: str | None = None
+    ) -> None:
+        """A tool call finished. Feeds ``max_stuck_calls``, which stops a tool that keeps making no progress."""
+        from agentmesh.loops import Call
+
+        self.state(trace_id).record_outcome(Call(tool, arguments, output, failed, error))
+
     def forget(self, trace_id: str) -> None:
         with self._states_lock:
             self._states.pop(trace_id, None)

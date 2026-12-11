@@ -6,7 +6,15 @@ All notable changes to AgentMesh are documented here. AgentMesh follows [Semanti
 
 ## [Unreleased]
 
+### Added
+- **Loop detection that finds the loops agents actually get stuck in.** Tool calls are read in order, and each is judged on whether it made progress over the previous call to the same tool: the same request, the same failure (numbers masked), nothing back again, or nearly the same request with nothing new. Loops are reported as `repeated`, `error_storm`, `no_progress`, `rephrased`, or `cycle` (read → edit → read → edit). A repeated success such as writing different files, and requests that differ only in a number such as paging, are not loops. Insights, the `loop_detected` alert, and guardrails all use it. See [docs/loops.md](docs/loops.md).
+- **`max_stuck_calls` limit.** Stops the next call to a tool once N calls to it in a row made no progress, so a rephrasing loop or an error storm is stopped while it runs rather than diagnosed afterward. Enforced by the Python SDK and the runtime; `agentmesh policy simulate` counts it exactly as enforcement does.
+- Loop findings carry the span where the loop began, so clicking one in the trace view jumps to it.
+- An `analysis_truncated` finding says when a trace is longer than insights read.
+
 ### Changed
+- **`loop_detected` alerts fire on any loop pattern**, not only identical arguments, and only on calls inside the rule's window. Notifications describe the loop, and each offending trace carries `pattern` and the `span_id` where it began.
+- **Insights on long traces are exact and faster.** Call counts, tokens, and spend are counted in the database instead of over the newest 5,000 calls, so a long trace no longer reports 5,000 calls or misses a loop that happened early. Insights load only the columns they read: a 6,300-call trace went from 0.88s to 0.23s.
 - **Ingest only appends.** Recording spans no longer updates or deletes any row: a swarm's window and name are appended per batch and folded when the swarm is read, a root span that arrives after its children renames the run without rewriting that trace's spans and cost records, and a provisional workflow whose name was superseded is filtered out of the Workflows list instead of deleted during ingest. Groundwork for a column-store backend, and fewer writes per batch on SQLite and PostgreSQL too. Schema migration 7 drops the primary key on `swarms`.
 - Cost by workflow reads the name from the run rather than from each cost record, so a trace renamed by a late root span is grouped under its settled name.
 - A workflow with no runs is no longer listed. One is only ever catalogued together with a run, so this can only be a provisional name that a later root span replaced.

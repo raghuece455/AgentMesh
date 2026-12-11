@@ -486,6 +486,8 @@ class Span:
         # whether the span has been checked (spans are checked once, before they first run).
         self._agent_name: str | None = name if kind == "agent" else (parent._agent_name if parent is not None else None)
         self._policy_input: Any = None
+        # The value the call returned, kept in-process for max_stuck_calls; never exported as such.
+        self._policy_output: Any = None
         self._policy_checked = False
         guardrails = _guardrails()
         if guardrails is not None and guardrails.active:
@@ -530,6 +532,7 @@ class Span:
         return self
 
     def set_output(self, value: Any) -> Span:
+        self._policy_output = value
         if _capture_content():
             self.attributes["output.value"] = _serialize(value)
             if self.kind == "tool":
@@ -710,6 +713,7 @@ class Span:
         guardrails = _guardrails()
         if guardrails is not None and guardrails.active:
             self._account_usage(guardrails)
+            self._record_outcome(guardrails)
         client = get_client()
         client.export(
             SpanData(
@@ -728,6 +732,17 @@ class Span:
                 scope="agentmesh.sdk",
                 links=list(self.links),
             )
+        )
+
+    def _record_outcome(self, guardrails: Any) -> None:
+        """Tell the trace's limits whether this tool call made progress, for ``max_stuck_calls``.
+
+        A call a policy stopped never ran, so it has no outcome to count.
+        """
+        if self.kind != "tool" or self.attributes.get("agentmesh.policy.blocked"):
+            return
+        guardrails.record_outcome(
+            self.trace_id, self.name, self._policy_input, self._policy_output, self.status == "error", self.status_message
         )
 
     def _account_usage(self, guardrails: Any) -> None:
