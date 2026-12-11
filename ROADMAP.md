@@ -29,9 +29,18 @@ This roadmap reflects the current plan. Community feedback shapes priorities —
 
 ---
 
-## Next: v0.6 — Scale and reach
+## Released: v0.6.0 — Catch agents stuck in loops
 
-- **Guardrails in the TypeScript SDK** — the same policy format and enforcement points as Python, so a Node agent is stopped by the same rules.
+- **Loop detection** — tool calls judged in order on whether each made progress: repeated calls, rephrased requests that never succeed, error storms, and read → edit cycles, in trace insights, `loop_detected` alerts, and the `max_stuck_calls` guardrail. See [docs/loops.md](docs/loops.md).
+- **Exact insights on long traces**, counted in the database, and faster.
+- **Append-only ingest** and a record of how each table changes, groundwork for a column-store backend.
+- **TypeScript policy engine**, checked against Python by a shared fixture.
+
+---
+
+## Next: v0.7 — Scale and reach
+
+- **Guardrails in the TypeScript SDK** — the policy engine is ported (0.6.0); next are the enforcement points, so a Node agent is stopped by the same rules.
 - **OTLP logs** — ingest GenAI content events sent as OTel log records (e.g. Claude Code telemetry).
 - **gRPC OTLP receiver** — accept the Collector's default protocol without a relay.
 - **ClickHouse backend** — for very high span volumes and long retention.
