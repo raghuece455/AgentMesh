@@ -31,6 +31,8 @@ export interface PolicySpec {
   mode?: "enforce" | "monitor";
   limits?: Record<string, number>;
   rules?: RuleSpec[];
+  /** How long a call waits for a person before it is denied. */
+  approval?: { timeout_seconds?: number };
 }
 
 export interface RuleSpec {

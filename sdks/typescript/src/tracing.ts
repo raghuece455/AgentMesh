@@ -1,5 +1,5 @@
 import { getClient } from "./client.js";
-import { getGuardrails, PolicyViolation } from "./guardrails.js";
+import { ApprovalRequired, getGuardrails, PolicyViolation } from "./guardrails.js";
 import type { Decision } from "./policy.js";
 import { currentTraceAttributes, getCurrentSpan, Span, type SpanOptions, withActiveSpan } from "./span.js";
 import type { SpanKind } from "./types.js";
@@ -39,7 +39,8 @@ export function span<T>(name: string, fn: (span: Span) => T): T;
 export function span<T>(name: string, optionsOrFn: SpanOptions | ((span: Span) => T), maybeFn?: (span: Span) => T): T {
   const [options, fn] = typeof optionsOrFn === "function" ? [{}, optionsOrFn] : [optionsOrFn, maybeFn!];
   const created = new Span(name, options);
-  enforce(created, options.input);
+  const waiting = enforce(created, options.input, isAsyncFunction(fn));
+  if (waiting) return waiting.then(() => runInSpan(created, fn, false)) as T;
   return runInSpan(created, fn, false);
 }
 
@@ -72,7 +73,8 @@ export function observe<F extends (...args: any[]) => any>(fn: F, options: Obser
   const wrapped = function (this: unknown, ...args: unknown[]) {
     const created = new Span(name, { kind: options.kind ?? "chain", attributes: options.attributes });
     if (options.captureInput !== false) created.setInput(args.length === 1 ? args[0] : args);
-    enforce(created, args.length === 1 ? args[0] : args);
+    const waiting = enforce(created, args.length === 1 ? args[0] : args, isAsyncFunction(fn));
+    if (waiting) return waiting.then(() => runInSpan(created, () => fn.apply(this, args), options.captureOutput !== false));
     return runInSpan(created, () => fn.apply(this, args), options.captureOutput !== false);
   };
   Object.defineProperty(wrapped, "name", { value: name });
@@ -143,13 +145,13 @@ function recordDecision(created: Span, decision: Decision): void {
   });
 }
 
-export function enforce(created: Span, args?: unknown): void {
+export function enforce(created: Span, args?: unknown, canWait = false): Promise<void> | undefined {
   const guardrails = getGuardrails();
-  if (!guardrails) return;
+  if (!guardrails) return undefined;
   const kind = created.kind;
   if (kind !== "tool" && kind !== "llm" && kind !== "agent") {
     guardrails.registerSpan(created.traceId, created.spanId, created.parentSpanId, false);
-    return;
+    return undefined;
   }
   try {
     const decisions = guardrails.check({
@@ -162,13 +164,33 @@ export function enforce(created: Span, args?: unknown): void {
       arguments: args,
     });
     for (const decision of decisions) recordDecision(created, decision);
+    return undefined;
   } catch (error) {
-    if (error instanceof PolicyViolation) recordDecision(created, error.decision);
-    created.setAttribute("agentmesh.policy.blocked", true);
-    created.recordException(error);
-    created.end();
-    throw error;
+    if (!(error instanceof ApprovalRequired)) blocked(created, error);
+    recordDecision(created, error.decision);
+    // Only work that already returns a promise can wait for a person without blocking the process.
+    if (!canWait) blocked(created, error.denied(), false);
+    return guardrails.approve(error).then(
+      (outcome) => {
+        recordDecision(created, outcome);
+      },
+      (denied: unknown) => blocked(created, denied),
+    );
   }
+}
+
+/** Mark a span as stopped by a guardrail, end it, and throw `error`. */
+function blocked(created: Span, error: unknown, record = true): never {
+  if (record && error instanceof PolicyViolation) recordDecision(created, error.decision);
+  created.setAttribute("agentmesh.policy.blocked", true);
+  created.recordException(error);
+  created.end();
+  throw error;
+}
+
+/** True for `async function` and `async () =>`: they return a promise, so they can wait for approval. */
+function isAsyncFunction(fn: unknown): boolean {
+  return typeof fn === "function" && fn.constructor?.name === "AsyncFunction";
 }
 
 function runInSpan<T>(created: Span, fn: (span: Span) => T, captureOutput: boolean): T {

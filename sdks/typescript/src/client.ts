@@ -276,7 +276,7 @@ export function init(options: InitOptions = {}): AgentMeshClient {
     (options.guardrails ?? envFlag("AGENTMESH_GUARDRAILS", true)) && current.config.enabled && options.exporter === undefined
       ? { endpoint: current.config.endpoint, apiKey: current.config.apiKey, headers: current.config.headers }
       : undefined;
-  configureGuardrails(options.policies, { service: current.config.serviceName, environment: current.config.environment, remote });
+  configureGuardrails(options.policies, { service: current.config.serviceName, environment: current.config.environment, remote, captureContent: current.config.captureContent });
   if (previous) void previous.shutdown();
   installExitHook();
   return current;

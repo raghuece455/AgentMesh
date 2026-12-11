@@ -92,7 +92,7 @@ test("monitor mode records the decision but lets the call run", async () => {
 test("a call that needs approval is denied, with a reason that says why", () => {
   start([{ name: "refunds", rules: [{ match: { tool: "issue_refund" }, action: "require_approval" }] }]);
   const refund = observe(() => "refunded", { kind: "tool", name: "issue_refund" });
-  trace("support", () => assert.throws(() => refund({ amount: 10 }), /approvals are not supported by the TypeScript SDK yet/));
+  trace("support", () => assert.throws(() => refund({ amount: 10 }), /only async functions can wait for approval/));
 });
 
 test("without policies nothing is checked", () => {
@@ -253,4 +253,128 @@ test("a server that never answers is given up on, keeping the policies already l
     silent.closeAllConnections();
     await new Promise((resolve) => silent.close(resolve));
   }
+});
+
+// -- approvals -------------------------------------------------------------------------------------
+
+import { ApprovalDenied } from "../dist/esm/index.js";
+
+const REFUNDS = { name: "refunds", rules: [{ name: "refunds-need-a-person", match: { tool: "issue_refund" }, action: "require_approval", reason: "Refunds need a person" }], approval: { timeout_seconds: 2 } };
+
+/** An AgentMesh server with policies and the Approvals API. `decide(id, status)` answers a pending approval. */
+async function approvalServer(policies) {
+  const approvals = new Map();
+  const http = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      const reply = (status, value) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+      if (request.url === "/api/guardrails/runtime") return reply(200, { policies: policies.map((spec, n) => ({ policy_id: `pol_${n}`, spec })), halts: [] });
+      if (request.url === "/api/approvals" && request.method === "POST") {
+        const id = `appr_${approvals.size + 1}`;
+        approvals.set(id, { approval_id: id, status: "pending", ...JSON.parse(body) });
+        return reply(201, { approval_id: id });
+      }
+      const match = request.url.match(/^\/api\/approvals\/(.+)$/);
+      if (match && approvals.has(match[1])) return reply(200, approvals.get(match[1]));
+      reply(200, {});
+    });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const endpoint = `http://127.0.0.1:${http.address().port}`;
+  const pending = async () => {
+    for (let i = 0; i < 100; i++) {
+      const found = [...approvals.values()].find((item) => item.status === "pending");
+      if (found) return found;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error("no approval was requested");
+  };
+  const decide = (id, status, reason) => Object.assign(approvals.get(id), { status, reason });
+  return { endpoint, approvals, pending, decide, close: () => new Promise((resolve) => http.close(resolve)) };
+}
+
+async function withApprovals(fn) {
+  const server = await approvalServer([REFUNDS]);
+  try {
+    init({ endpoint: server.endpoint, flushIntervalMs: 60_000 });
+    await currentGuardrails().refresh();
+    await fn(server);
+  } finally {
+    await shutdown();
+    await server.close();
+  }
+}
+
+test("an async call that needs approval waits for a person, then runs once approved", async () => {
+  await withApprovals(async (server) => {
+    const ran = [];
+    const refund = observe(async (args) => (ran.push(args), "refunded"), { kind: "tool", name: "issue_refund" });
+    await trace("support", async () => {
+      const call = refund({ order: "A-1001", amount: 40 });
+      const asked = await server.pending();
+      assert.equal(ran.length, 0, "nothing runs while waiting");
+      assert.equal(asked.tool, "issue_refund");
+      assert.equal(asked.arguments.order, "A-1001");
+      assert.equal(asked.arguments._policy.rule, "refunds-need-a-person");
+      server.decide(asked.approval_id, "approved");
+      assert.equal(await call, "refunded");
+    });
+    assert.deepEqual(ran, [{ order: "A-1001", amount: 40 }]);
+  });
+});
+
+test("a rejected call never runs and says who stopped it", async () => {
+  await withApprovals(async (server) => {
+    const ran = [];
+    const refund = observe(async () => ran.push(1), { kind: "tool", name: "issue_refund" });
+    await trace("support", async () => {
+      const call = refund({ order: "A-1002" });
+      const asked = await server.pending();
+      server.decide(asked.approval_id, "rejected", "Over the limit");
+      await assert.rejects(call, (error) => {
+        assert.ok(error instanceof ApprovalDenied && error instanceof PolicyViolation);
+        assert.match(error.message, /Rejected by a reviewer .*: Over the limit/);
+        return true;
+      });
+    });
+    assert.equal(ran.length, 0);
+  });
+});
+
+test("an approval nobody answers is denied after the policy's timeout", async () => {
+  await withApprovals(async () => {
+    const refund = observe(async () => "refunded", { kind: "tool", name: "issue_refund" });
+    const started = Date.now();
+    await trace("support", () => assert.rejects(refund({ order: "A-1003" }), /No approval within 2s/));
+    assert.ok(Date.now() - started >= 1900);
+  });
+});
+
+test("an OpenAI call that needs approval is sent only after it is approved", async () => {
+  const server = await approvalServer([{ name: "gpt5-approval", rules: [{ match: { kind: "llm", model: "gpt-5" }, action: "require_approval" }] }]);
+  const { client, sent } = openai();
+  try {
+    init({ endpoint: server.endpoint, flushIntervalMs: 60_000 });
+    await currentGuardrails().refresh();
+    await trace("agent", async () => {
+      const call = client.chat.completions.create({ model: "gpt-5", messages: [{ role: "user", content: "hi" }] });
+      const asked = await server.pending();
+      assert.deepEqual(sent, [], "not sent while waiting");
+      server.decide(asked.approval_id, "approved");
+      const completion = await call;
+      assert.equal(completion.choices[0].message.content, "ok");
+    });
+    assert.deepEqual(sent, ["gpt-5"]);
+  } finally {
+    uninstrumentOpenAI(client);
+    await shutdown();
+    await server.close();
+  }
+});
+
+test("without a server, a call that needs approval is denied", async () => {
+  start([REFUNDS]);
+  const refund = observe(async () => "refunded", { kind: "tool", name: "issue_refund" });
+  await trace("support", () => assert.rejects(refund({}), /no AgentMesh server configured to request approval/));
 });

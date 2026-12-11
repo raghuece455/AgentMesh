@@ -23,7 +23,7 @@ export type {
 } from "./experiments.js";
 export { instrumentAnthropic, uninstrumentAnthropic } from "./integrations/anthropic.js";
 export { instrumentOpenAI, uninstrumentOpenAI } from "./integrations/openai.js";
-export { AgentHalted, configureGuardrails, getGuardrails, Guardrails, PolicyViolation } from "./guardrails.js";
+export { AgentHalted, ApprovalDenied, configureGuardrails, getGuardrails, Guardrails, PolicyViolation } from "./guardrails.js";
 export type { GuardrailsOptions, Halt, PolicyInput, RemoteOptions } from "./guardrails.js";
 export type { ActionContext, Decision, PolicyAction, PolicySpec, RuleSpec, RuntimePolicy } from "./policy.js";
 export { getCurrentSpan, Span, withActiveSpan } from "./span.js";
