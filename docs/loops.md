@@ -72,6 +72,6 @@ Whether a call makes progress is only known when it returns, so it counts finish
 `monitor` mode, or run `agentmesh policy simulate` against recorded traces — simulation counts stuck
 calls exactly as enforcement does.
 
-It is enforced by the Python SDK and the AgentMesh runtime. The TypeScript SDK evaluates policies
-but does not enforce them yet, so it does not apply this limit. Cycles are reported by insights and
+It is enforced by the Python SDK and the AgentMesh runtime. The TypeScript SDK enforces policies
+but does not apply this limit yet. Cycles are reported by insights and
 the alert, but not stopped by this limit, which counts calls to one tool.

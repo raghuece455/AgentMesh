@@ -1,3 +1,4 @@
+import { configureGuardrails, type PolicyInput } from "./guardrails.js";
 import { encodeSpans } from "./otlp.js";
 import type { Attributes, Exporter, ScorePayload, SpanData } from "./types.js";
 import { debug, env, envFlag } from "./util.js";
@@ -24,6 +25,16 @@ export interface InitOptions {
   headers?: Record<string, string>;
   /** Replace the HTTP exporter, e.g. with an InMemoryExporter in tests. */
   exporter?: Exporter;
+  /**
+   * Guardrail policies, applied before every tool call, LLM call, and agent start in a span. A call a
+   * policy denies throws `PolicyViolation` and never runs. Same format as the Python SDK and the server.
+   */
+  policies?: PolicyInput[];
+  /**
+   * Also apply the policies and halts set on the AgentMesh server, loaded in the background and
+   * refreshed every 10 seconds. Default: AGENTMESH_GUARDRAILS or true, when spans go to a server.
+   */
+  guardrails?: boolean;
 }
 
 export interface ClientConfig {
@@ -261,6 +272,11 @@ let exitHookInstalled = false;
 export function init(options: InitOptions = {}): AgentMeshClient {
   const previous = current;
   current = new AgentMeshClient(options);
+  const remote =
+    (options.guardrails ?? envFlag("AGENTMESH_GUARDRAILS", true)) && current.config.enabled && options.exporter === undefined
+      ? { endpoint: current.config.endpoint, apiKey: current.config.apiKey, headers: current.config.headers }
+      : undefined;
+  configureGuardrails(options.policies, { service: current.config.serviceName, environment: current.config.environment, remote });
   if (previous) void previous.shutdown();
   installExitHook();
   return current;

@@ -118,6 +118,32 @@ console.log(result.summary.scores, result.url);
 
 Each item runs in its own trace; scores are attached to those traces and the experiment is stored on the server, where the dashboard compares it with other runs. See [Datasets, Experiments, and LLM-as-Judge](https://github.com/raghuece455/AgentMesh/blob/main/docs/datasets-and-experiments.md).
 
+### Guardrails
+
+Policies from the AgentMesh server, and any passed to `init()`, are checked before every tool, LLM, and agent span runs and before every instrumented OpenAI or Anthropic request. A call a policy denies throws `PolicyViolation` and never runs; a halt (the kill switch) throws `AgentHalted`.
+
+```ts
+import { init, observe, PolicyViolation } from "agentmesh-sdk";
+
+init({
+  policies: [
+    { name: "no-prod-deletes", rules: [{ match: { tool: "delete_*", arguments: { environment: "production" } }, action: "deny" }] },
+    { name: "budget", limits: { max_cost_usd: 5, max_repeated_calls: 3 } },
+  ],
+});
+
+const deleteRecord = observe(async (args: { id: string; environment: string }) => db.delete(args.id), { kind: "tool", name: "delete_record" });
+try {
+  await deleteRecord({ id: "r-1", environment: "production" });
+} catch (error) {
+  if (error instanceof PolicyViolation) console.log(error.decision.rule, error.message);
+}
+```
+
+Policies use the same format as the Python SDK and reach the same decision. Server policies and halts load in the background and refresh every 10 seconds (`AGENTMESH_GUARDRAILS_REFRESH_SECONDS`); call `await getGuardrails()?.refresh()` at startup to enforce them from the first call, or pass `guardrails: false` to use only the policies given to `init()`. If the server cannot be reached, nothing is blocked by it. Every decision is recorded on the span and listed on the dashboard's Guardrails page.
+
+Not yet in TypeScript: a call that needs approval is denied rather than waiting for a person, and the `max_stuck_calls` limit is not applied. `max_cost_usd` counts the cost a span reports (`setUsage({ costUsd })`); it does not estimate cost from tokens.
+
 ## Other OpenTelemetry sources
 
 Already using the Vercel AI SDK, OpenLLMetry, or another OpenTelemetry instrumentation? Point its OTLP exporter at `http://127.0.0.1:8787/v1/traces`; AgentMesh understands those attributes too, and this SDK's spans appear in the same traces view.
