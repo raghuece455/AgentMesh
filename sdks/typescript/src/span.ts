@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { getClient } from "./client.js";
+import { getGuardrails } from "./guardrails.js";
 import type { Attributes, SpanEvent, SpanKind, SpanStatus } from "./types.js";
 import { nowUnixNano, randomHex, serialize, toAttributeValue } from "./util.js";
 
@@ -198,6 +199,13 @@ export class Span {
   end(): void {
     if (this.endTimeUnixNano !== undefined) return;
     this.endTimeUnixNano = nowUnixNano();
+    const guardrails = getGuardrails();
+    if (guardrails) {
+      const tokens = Number(this.attributes["gen_ai.usage.input_tokens"] ?? 0) + Number(this.attributes["gen_ai.usage.output_tokens"] ?? 0);
+      const cost = Number(this.attributes["agentmesh.cost_usd"] ?? 0);
+      if (tokens > 0 || cost > 0) guardrails.addUsage(this.traceId, tokens || 0, cost || 0);
+      if (!this.parentSpanId) guardrails.forget(this.traceId);
+    }
     getClient().onEnd({
       traceId: this.traceId,
       spanId: this.spanId,

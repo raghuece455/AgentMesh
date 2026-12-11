@@ -170,7 +170,8 @@ test("HttpExporter posts OTLP/JSON and scores with the API key, retrying server 
   const { port } = server.address();
   try {
     const { flush } = await import("../dist/esm/index.js");
-    init({ endpoint: `http://127.0.0.1:${port}/`, apiKey: "secret-key", serviceName: "http-test", flushIntervalMs: 10 });
+    // This test checks exactly what the exporter sends, so leave guardrail requests out of it.
+    init({ endpoint: `http://127.0.0.1:${port}/`, apiKey: "secret-key", serviceName: "http-test", flushIntervalMs: 10, guardrails: false });
     await trace("remote", { input: { n: 1 } }, async (root) => {
       span("child", { kind: "llm", attributes: { "gen_ai.request.model": "gpt-5-mini", ratio: 0.5, count: 3, flags: [true] } }, () => {});
       root.score("quality", 0.9);

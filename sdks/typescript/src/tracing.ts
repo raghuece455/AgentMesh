@@ -1,4 +1,6 @@
 import { getClient } from "./client.js";
+import { getGuardrails, PolicyViolation } from "./guardrails.js";
+import type { Decision } from "./policy.js";
 import { currentTraceAttributes, getCurrentSpan, Span, type SpanOptions, withActiveSpan } from "./span.js";
 import type { SpanKind } from "./types.js";
 import { isPromiseLike, toAttributeValue } from "./util.js";
@@ -36,7 +38,9 @@ export function span<T>(name: string, options: SpanOptions, fn: (span: Span) => 
 export function span<T>(name: string, fn: (span: Span) => T): T;
 export function span<T>(name: string, optionsOrFn: SpanOptions | ((span: Span) => T), maybeFn?: (span: Span) => T): T {
   const [options, fn] = typeof optionsOrFn === "function" ? [{}, optionsOrFn] : [optionsOrFn, maybeFn!];
-  return runInSpan(new Span(name, options), fn, false);
+  const created = new Span(name, options);
+  enforce(created, options.input);
+  return runInSpan(created, fn, false);
 }
 
 /**
@@ -68,6 +72,7 @@ export function observe<F extends (...args: any[]) => any>(fn: F, options: Obser
   const wrapped = function (this: unknown, ...args: unknown[]) {
     const created = new Span(name, { kind: options.kind ?? "chain", attributes: options.attributes });
     if (options.captureInput !== false) created.setInput(args.length === 1 ? args[0] : args);
+    enforce(created, args.length === 1 ? args[0] : args);
     return runInSpan(created, () => fn.apply(this, args), options.captureOutput !== false);
   };
   Object.defineProperty(wrapped, "name", { value: name });
@@ -120,6 +125,50 @@ export function score(name: string, value: number | boolean | string, options: S
     source: options.source ?? "sdk",
     ...(options.metadata ? { metadata: options.metadata } : {}),
   });
+}
+
+/** @internal Check a tool, LLM, or agent span against guardrail policies before its work runs. Throws `PolicyViolation`. */
+/** A guardrail decision as a span event, in the form the AgentMesh server records on its Guardrails page. */
+function recordDecision(created: Span, decision: Decision): void {
+  created.addEvent("agentmesh.policy.decision", {
+    "agentmesh.policy.action": decision.action,
+    "agentmesh.policy.enforced": decision.enforced,
+    "agentmesh.policy.rule": decision.rule,
+    "agentmesh.policy.reason": decision.reason,
+    "agentmesh.policy.kind": decision.kind,
+    "agentmesh.policy.target": decision.target,
+    "agentmesh.policy.name": decision.policyName,
+    "agentmesh.policy.id": decision.policyId,
+    "agentmesh.policy.details": decision.details && Object.keys(decision.details).length ? JSON.stringify(decision.details) : undefined,
+  });
+}
+
+export function enforce(created: Span, args?: unknown): void {
+  const guardrails = getGuardrails();
+  if (!guardrails) return;
+  const kind = created.kind;
+  if (kind !== "tool" && kind !== "llm" && kind !== "agent") {
+    guardrails.registerSpan(created.traceId, created.spanId, created.parentSpanId, false);
+    return;
+  }
+  try {
+    const decisions = guardrails.check({
+      kind,
+      name: created.name,
+      traceId: created.traceId,
+      spanId: created.spanId,
+      parentSpanId: created.parentSpanId,
+      model: typeof created.attributes["gen_ai.request.model"] === "string" ? created.attributes["gen_ai.request.model"] : undefined,
+      arguments: args,
+    });
+    for (const decision of decisions) recordDecision(created, decision);
+  } catch (error) {
+    if (error instanceof PolicyViolation) recordDecision(created, error.decision);
+    created.setAttribute("agentmesh.policy.blocked", true);
+    created.recordException(error);
+    created.end();
+    throw error;
+  }
 }
 
 function runInSpan<T>(created: Span, fn: (span: Span) => T, captureOutput: boolean): T {

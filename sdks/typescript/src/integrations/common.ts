@@ -1,4 +1,5 @@
 import { Span } from "../span.js";
+import { enforce } from "../tracing.js";
 import { isAsyncIterable, safely } from "../util.js";
 
 const WRAPPED = Symbol.for("agentmesh.wrapped");
@@ -23,7 +24,15 @@ export function wrapMethod(resource: any, method: string, handler: Handler): voi
   const original = resource?.[method];
   if (typeof original !== "function" || original[WRAPPED]) return;
   const wrapped = function (this: unknown, body: Record<string, any> = {}, ...rest: unknown[]) {
-    const span = handler.start(body ?? {});
+    let span: Span;
+    try {
+      span = handler.start(body ?? {});
+      enforce(span);
+    } catch (error) {
+      // A guardrail stopped the call before it was sent. The SDK method returns a promise, so fail
+      // the same way a refused request would, rather than throwing where callers expect a promise.
+      return Promise.reject(error);
+    }
     let result: unknown;
     try {
       result = original.call(this ?? resource, body, ...rest);
