@@ -6,11 +6,18 @@ All notable changes to AgentMesh are documented here. AgentMesh follows [Semanti
 
 ## [Unreleased]
 
+---
+
+## [0.6.0] — 2026-12-11
+
+Catch agents stuck in loops, not just the ones that repeat themselves exactly. A rephrased search that never finds anything, a call failing the same way with a new id each time, and a read → edit → read → edit cycle are now found in trace insights, alerted on while they happen, and stopped by a guardrail before the next call runs. Insights on long traces are exact, and ingest only appends, the groundwork for a column-store backend. The TypeScript SDK gains the policy engine behind guardrails, kept in step with Python by a shared test suite; enforcement there is next.
+
 ### Added
 - **Loop detection that finds the loops agents actually get stuck in.** Tool calls are read in order, and each is judged on whether it made progress over the previous call to the same tool: the same request, the same failure (numbers masked), nothing back again, or nearly the same request with nothing new. Loops are reported as `repeated`, `error_storm`, `no_progress`, `rephrased`, or `cycle` (read → edit → read → edit). A repeated success such as writing different files, and requests that differ only in a number such as paging, are not loops. Insights, the `loop_detected` alert, and guardrails all use it. See [docs/loops.md](docs/loops.md).
 - **`max_stuck_calls` limit.** Stops the next call to a tool once N calls to it in a row made no progress, so a rephrasing loop or an error storm is stopped while it runs rather than diagnosed afterward. Enforced by the Python SDK and the runtime; `agentmesh policy simulate` counts it exactly as enforcement does.
 - Loop findings carry the span where the loop began, so clicking one in the trace view jumps to it.
 - An `analysis_truncated` finding says when a trace is longer than insights read.
+- **TypeScript policy engine.** The TypeScript SDK evaluates the same policy documents as Python — rules, limits, and approvals — and a shared fixture checks that both languages reach the same decision on every case. It is internal for now: enforcement in TypeScript agents is next.
 
 ### Changed
 - **`loop_detected` alerts fire on any loop pattern**, not only identical arguments, and only on calls inside the rule's window. Notifications describe the loop, and each offending trace carries `pattern` and the `span_id` where it began.
