@@ -142,7 +142,7 @@ try {
 
 Policies use the same format as the Python SDK and reach the same decision. Server policies and halts load in the background and refresh every 10 seconds (`AGENTMESH_GUARDRAILS_REFRESH_SECONDS`); call `await getGuardrails()?.refresh()` at startup to enforce them from the first call, or pass `guardrails: false` to use only the policies given to `init()`. If the server cannot be reached, nothing is blocked by it. Every decision is recorded on the span and listed on the dashboard's Guardrails page.
 
-Not yet in TypeScript: a call that needs approval is denied rather than waiting for a person, and the `max_stuck_calls` limit is not applied. `max_cost_usd` counts the cost a span reports (`setUsage({ costUsd })`); it does not estimate cost from tokens.
+A call a `require_approval` rule pauses waits for a person on the dashboard's Approvals page, up to the policy's `approval.timeout_seconds` (default 300), then runs if approved or throws `ApprovalDenied`. Only async functions and OpenAI/Anthropic calls can wait: a synchronous function cannot wait without blocking the process, so a call to one that needs approval is denied. Not yet in TypeScript: the `max_stuck_calls` limit. `max_cost_usd` counts the cost a span reports (`setUsage({ costUsd })`); it does not estimate cost from tokens.
 
 ## Other OpenTelemetry sources
 

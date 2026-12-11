@@ -7,7 +7,7 @@ All notable changes to AgentMesh are documented here. AgentMesh follows [Semanti
 ## [Unreleased]
 
 ### Added
-- **Guardrails in the TypeScript SDK.** Policies passed to `init({ policies })` and those set on the AgentMesh server are enforced before every tool, LLM, and agent span and every instrumented OpenAI/Anthropic request: a denied call throws `PolicyViolation` and never runs, and a halt throws `AgentHalted`. Rules, limits (calls, repeats, tokens, spend, duration, agent depth and fan-out), and halts behave as in Python, using the same policy engine. Server policies load in the background, refresh every 10 seconds, and fail open; `guardrails: false` turns that off. Decisions are recorded on the span and appear on the Guardrails page. Not yet: waiting for approval (such calls are denied) and `max_stuck_calls`.
+- **Guardrails in the TypeScript SDK.** Policies passed to `init({ policies })` and those set on the AgentMesh server are enforced before every tool, LLM, and agent span and every instrumented OpenAI/Anthropic request: a denied call throws `PolicyViolation` and never runs, and a halt throws `AgentHalted`. Rules, limits (calls, repeats, tokens, spend, duration, agent depth and fan-out), and halts behave as in Python, using the same policy engine. Server policies load in the background, refresh every 10 seconds, and fail open; `guardrails: false` turns that off. Decisions are recorded on the span and appear on the Guardrails page. A call that needs approval waits for a person on the Approvals page and runs once approved, or throws `ApprovalDenied` when rejected or not answered in time; async functions and OpenAI/Anthropic calls can wait, a synchronous function that needs approval is denied. Not yet: `max_stuck_calls`.
 
 ---
 

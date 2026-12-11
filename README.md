@@ -238,7 +238,7 @@ agentmesh policy apply policy.yaml
 agentmesh halt create --service support-bot --reason "Refund loop"   # kill switch
 ```
 
-A blocked call raises `agentmesh.PolicyViolation` inside the agent, a paused one waits on the **Approvals** page, and every decision shows up on the trace and the **Guardrails** page. Enforced in the Python and TypeScript SDKs, OpenAI/Anthropic instrumentation, and the AgentMesh runtime (TypeScript waits for approvals in a later release). Try it offline: `python examples/guardrails.py`.
+A blocked call raises `agentmesh.PolicyViolation` inside the agent, a paused one waits on the **Approvals** page, and every decision shows up on the trace and the **Guardrails** page. Enforced in the Python and TypeScript SDKs, OpenAI/Anthropic instrumentation, and the AgentMesh runtime. Try it offline: `python examples/guardrails.py`.
 
 ![Guardrails: policies in enforce and monitor mode, recent decisions, and an active halt](https://raw.githubusercontent.com/raghuece455/AgentMesh/main/dashboard/screenshots/guardrails.png)
 
@@ -575,9 +575,9 @@ See [SECURITY.md](SECURITY.md) for the full security policy and reporting instru
 
 **Also:** MCP server, React dashboard (20 pages), AgentMesh runtime, CLI, Docker, CI.
 
-**Partial:** Dashboard auth is API-key only (no user accounts); guardrails are enforced in both SDKs, the OpenAI/Anthropic instrumentation, and the runtime, but the TypeScript SDK denies calls that need approval instead of waiting for one; the alert and swarm-limit schedulers run inside one server process; no gRPC OTLP receiver (use a Collector).
+**Partial:** Dashboard auth is API-key only (no user accounts); guardrails are enforced in both SDKs, the OpenAI/Anthropic instrumentation, and the runtime, but in TypeScript only async functions can wait for approval; the alert and swarm-limit schedulers run inside one server process; no gRPC OTLP receiver (use a Collector).
 
-**Planned:** approvals and `max_stuck_calls` in the TypeScript SDK, OTLP logs, ClickHouse for very high trace volumes and very large swarms, scheduled online evaluation on the server, more client auto-instrumentation, login and RBAC. See [ROADMAP.md](ROADMAP.md).
+**Planned:** `max_stuck_calls` in the TypeScript SDK, OTLP logs, ClickHouse for very high trace volumes and very large swarms, scheduled online evaluation on the server, more client auto-instrumentation, login and RBAC. See [ROADMAP.md](ROADMAP.md).
 
 ---
 

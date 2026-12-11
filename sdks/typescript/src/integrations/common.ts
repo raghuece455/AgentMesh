@@ -25,23 +25,29 @@ export function wrapMethod(resource: any, method: string, handler: Handler): voi
   if (typeof original !== "function" || original[WRAPPED]) return;
   const wrapped = function (this: unknown, body: Record<string, any> = {}, ...rest: unknown[]) {
     let span: Span;
+    let waiting: Promise<void> | undefined;
     try {
       span = handler.start(body ?? {});
-      enforce(span);
+      waiting = enforce(span, undefined, true);
     } catch (error) {
       // A guardrail stopped the call before it was sent. The SDK method returns a promise, so fail
       // the same way a refused request would, rather than throwing where callers expect a promise.
       return Promise.reject(error);
     }
-    let result: unknown;
-    try {
-      result = original.call(this ?? resource, body, ...rest);
-    } catch (error) {
-      span.recordException(error);
-      span.end();
-      throw error;
-    }
-    return traceResult(result, span, handler, body?.stream === true);
+    const send = (): unknown => {
+      let result: unknown;
+      try {
+        result = original.call(this ?? resource, body, ...rest);
+      } catch (error) {
+        span.recordException(error);
+        span.end();
+        throw error;
+      }
+      return traceResult(result, span, handler, body?.stream === true);
+    };
+    // A call waiting for approval is sent once a person approves it. Only then does the caller get a
+    // plain promise instead of the SDK's own (no `.withResponse()`); every other call is untouched.
+    return waiting ? waiting.then(send) : send();
   };
   (wrapped as any)[WRAPPED] = original;
   resource[method] = wrapped;

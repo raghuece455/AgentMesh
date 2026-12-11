@@ -44,6 +44,38 @@ export class AgentHalted extends PolicyViolation {
   }
 }
 
+/** A call a person rejected, or that no one approved in time. */
+export class ApprovalDenied extends PolicyViolation {
+  constructor(decision: Decision) {
+    super(decision);
+    this.name = "ApprovalDenied";
+  }
+}
+
+/**
+ * @internal Thrown by `check()` when a call has to wait for a person. Callers that can wait (async
+ * functions, provider SDK calls) pass it to `Guardrails.approve()`; the rest turn it into a denial
+ * with `denied()`, since a synchronous function cannot wait without blocking the process.
+ */
+export class ApprovalRequired extends PolicyViolation {
+  constructor(
+    decision: Decision,
+    readonly context: ActionContext,
+  ) {
+    super(decision);
+    this.name = "ApprovalRequired";
+  }
+
+  denied(): PolicyViolation {
+    return new PolicyViolation({
+      ...this.decision,
+      action: "deny",
+      reason: `${this.decision.reason || "This call needs approval"}; only async functions can wait for approval, so it was denied`,
+      details: { ...this.decision.details, approval: true },
+    });
+  }
+}
+
 /** A halt as the AgentMesh server returns it. */
 export interface Halt {
   halt_id?: string;
@@ -62,6 +94,8 @@ export interface RemoteOptions {
   fetch?: typeof fetch;
   /** Seconds to wait for the server before keeping the policies already loaded. Default 5. */
   timeoutSeconds?: number;
+  /** Seconds between checks on a pending approval. Default 1. */
+  approvalPollSeconds?: number;
 }
 
 /** A policy document, or one as the AgentMesh server returns it (`{ policy_id, spec }`). */
@@ -72,6 +106,8 @@ export interface GuardrailsOptions {
   environment?: string;
   /** Also load policies and halts from an AgentMesh server, refreshed in the background. */
   remote?: RemoteOptions;
+  /** With content capture off, approval requests carry argument names but not values. Default true. */
+  captureContent?: boolean;
 }
 
 /** Policies plus what each trace has done so far. One per process, set by `init({ policies })`. */
@@ -110,15 +146,22 @@ export class Guardrails {
     return this.loading;
   }
 
-  private async load(remote: RemoteOptions): Promise<void> {
+  private request(remote: RemoteOptions, path: string, body?: unknown): Promise<Response> {
     const headers: Record<string, string> = { accept: "application/json", "user-agent": "agentmesh-typescript-sdk", ...remote.headers };
     if (remote.apiKey) headers.authorization = `Bearer ${remote.apiKey}`;
+    if (body !== undefined) headers["content-type"] = "application/json";
+    return (remote.fetch ?? fetch)(`${remote.endpoint.replace(/\/+$/, "")}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      // A server that never answers must not leave a call pending forever: give up as Python does.
+      signal: AbortSignal.timeout((remote.timeoutSeconds ?? 5) * 1000),
+    });
+  }
+
+  private async load(remote: RemoteOptions): Promise<void> {
     try {
-      const response = await (remote.fetch ?? fetch)(`${remote.endpoint.replace(/\/+$/, "")}/api/guardrails/runtime`, {
-        headers,
-        // A server that never answers must not leave a refresh pending forever: give up as Python does.
-        signal: AbortSignal.timeout((remote.timeoutSeconds ?? 5) * 1000),
-      });
+      const response = await this.request(remote, "/api/guardrails/runtime");
       if (response.status === 404) {
         // A server older than 0.5 has no guardrails: nothing to enforce.
         this.remotePolicies = [];
@@ -209,16 +252,69 @@ export class Guardrails {
     const decisions = evaluate([...this.policies, ...this.remotePolicies], filled, state);
     const governing = verdict(decisions);
     if (governing && blocks(governing)) throw new PolicyViolation(governing);
-    if (governing && needsApproval(governing)) {
-      throw new PolicyViolation({
-        ...governing,
-        action: "deny",
-        reason: `${governing.reason || "This call needs approval"}; approvals are not supported by the TypeScript SDK yet, so it was denied`,
-        details: { ...governing.details, approval: true },
-      });
-    }
+    if (governing && needsApproval(governing)) throw new ApprovalRequired(governing, filled);
     state.record(filled);
     return decisions;
+  }
+
+  /**
+   * Ask a person, through the AgentMesh server's Approvals page, whether a call `check()` paused may
+   * run, and wait for the answer. Resolves with the approving decision; throws `ApprovalDenied` when
+   * it is rejected, not answered within the policy's `approval.timeout_seconds` (default 300), or
+   * there is no server to ask.
+   */
+  async approve(required: ApprovalRequired): Promise<Decision> {
+    const { decision, context } = required;
+    const [approved, reason] = await this.waitForApproval(context, decision);
+    const outcome: Decision = { ...decision, action: approved ? "allow" : "deny", reason, details: { ...decision.details, approval: true } };
+    if (!approved) throw new ApprovalDenied(outcome);
+    this.state(context.traceId).record(context);
+    return outcome;
+  }
+
+  private async waitForApproval(context: ActionContext, decision: Decision): Promise<[boolean, string]> {
+    const remote = this.options.remote;
+    if (!remote) return [false, `${decision.reason} (no AgentMesh server configured to request approval)`];
+    const policy = [...this.policies, ...this.remotePolicies].find(
+      (item) => item.policy_id === decision.policyId && (item.spec.name ?? "") === (decision.policyName ?? ""),
+    );
+    const timeoutSeconds = Number(policy?.spec.approval?.timeout_seconds) || 300;
+    let args: Record<string, unknown> =
+      context.arguments && typeof context.arguments === "object" && !Array.isArray(context.arguments)
+        ? { ...(context.arguments as Record<string, unknown>) }
+        : { input: context.arguments };
+    if (this.options.captureContent === false) {
+      args = { argument_names: Object.keys(args).sort(), content: "not captured (AGENTMESH_CAPTURE_CONTENT=false)" };
+    }
+    let approvalId: string;
+    try {
+      const response = await this.request(remote, "/api/approvals", {
+        trace_id: context.traceId,
+        agent: context.agent ?? context.name,
+        tool: decision.target,
+        arguments: { ...args, _policy: { rule: decision.rule, reason: decision.reason } },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      approvalId = String(((await response.json()) as { approval_id: string }).approval_id);
+    } catch (error) {
+      return [false, `${decision.reason} (could not request approval: ${error instanceof Error ? error.message : String(error)})`];
+    }
+    const pollMs = (remote.approvalPollSeconds ?? 1) * 1000;
+    const deadline = Date.now() + timeoutSeconds * 1000;
+    while (Date.now() < deadline) {
+      try {
+        const response = await this.request(remote, `/api/approvals/${encodeURIComponent(approvalId)}`);
+        if (response.ok) {
+          const approval = (await response.json()) as { status?: string; reason?: string };
+          if (approval.status === "approved") return [true, `Approved (${approvalId})`];
+          if (approval.status === "rejected") return [false, `Rejected by a reviewer (${approvalId})${approval.reason ? `: ${approval.reason}` : ""}`];
+        }
+      } catch {
+        // Keep waiting through transient errors, as Python does.
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, Math.max(deadline - Date.now(), 10))));
+    }
+    return [false, `No approval within ${timeoutSeconds}s (${approvalId}); denied`];
   }
 }
 

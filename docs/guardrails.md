@@ -15,7 +15,7 @@ A **policy** decides, before each tool call, LLM call, and agent start, whether 
 | Python SDK: `@agentmesh.observe(kind="tool" \| "llm" \| "agent")`, `agentmesh.span()` | every tool, LLM, and agent span, before the function body runs | enforced |
 | OpenAI and Anthropic clients via `instrument_openai()` / `instrument_anthropic()` | every Chat Completions, Responses, Embeddings, and Messages call, before the HTTP request | enforced |
 | AgentMesh runtime (`Workflow`, `Agent`, `ToolRegistry`) | every tool call, model call, and agent run | enforced |
-| TypeScript SDK: `observe(fn, { kind: "tool" \| "llm" \| "agent" })`, `span()`, and `instrumentOpenAI()` / `instrumentAnthropic()` | every tool, LLM, and agent span before it runs, and every instrumented model call before the request | enforced: rules, limits, and halts. `require_approval` is denied for now, and `max_stuck_calls` is not applied yet |
+| TypeScript SDK: `observe(fn, { kind: "tool" \| "llm" \| "agent" })`, `span()`, and `instrumentOpenAI()` / `instrumentAnthropic()` | every tool, LLM, and agent span before it runs, and every instrumented model call before the request | enforced: rules, limits, halts, and approvals (async functions and provider calls wait; a synchronous function that needs approval is denied). `max_stuck_calls` is not applied yet |
 | Other frameworks over OTLP (`/v1/traces`) | | observe only: spans arrive after the call, so they cannot be blocked |
 
 To enforce policies on a framework that only exports OpenTelemetry, wrap its tool functions with `@agentmesh.observe(kind="tool")`.
